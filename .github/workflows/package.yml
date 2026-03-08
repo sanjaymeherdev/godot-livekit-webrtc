@@ -1,0 +1,105 @@
+name: Package LiveKit WebRTC Addon
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*.*.*"
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: "Package Addon"
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ── Download official pre-built webrtc-native plugin ──────────────────
+      # This is the official Godot WebRTC plugin - pre-built, no compilation needed.
+      # Supports: Android, Linux, Windows, macOS, iOS
+      - name: Download webrtc-native plugin
+        run: |
+          # Get latest release info
+          RELEASE_URL=$(curl -s https://api.github.com/repos/godotengine/webrtc-native/releases/latest \
+            | grep "browser_download_url.*godot-extension-webrtc.zip" \
+            | cut -d '"' -f 4)
+
+          echo "Downloading webrtc-native from: $RELEASE_URL"
+          curl -fsSL "$RELEASE_URL" -o webrtc-native.zip
+          unzip -q webrtc-native.zip -d webrtc-native-extracted/
+          echo "Contents:"
+          find webrtc-native-extracted -type f | sort
+
+      # ── Assemble final addon folder ────────────────────────────────────────
+      - name: Assemble addon
+        run: |
+          mkdir -p addon-out/addons/livekit_webrtc
+
+          # Copy our GDScript signaling layer
+          cp -r addons/livekit_webrtc/* addon-out/addons/livekit_webrtc/
+
+          # Copy webrtc-native libraries into our addon folder
+          # The official plugin puts libs in addons/webrtc_native/
+          if [ -d webrtc-native-extracted/addons/webrtc_native ]; then
+            cp -r webrtc-native-extracted/addons/webrtc_native \
+              addon-out/addons/webrtc_native
+          else
+            # Fallback: copy everything from extracted zip
+            cp -r webrtc-native-extracted/* addon-out/
+          fi
+
+          # Copy example script
+          cp Example.gd addon-out/addons/livekit_webrtc/
+
+          echo "Final addon layout:"
+          find addon-out -type f | sort
+
+      # ── Zip it ────────────────────────────────────────────────────────────
+      - name: Create zip
+        run: |
+          cd addon-out
+          zip -r ../livekit-webrtc-addon-${{ github.ref_name }}.zip .
+          echo "Zip size: $(du -sh ../livekit-webrtc-addon-${{ github.ref_name }}.zip)"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: livekit-webrtc-addon
+          path: livekit-webrtc-addon-*.zip
+          if-no-files-found: error
+
+      # ── GitHub Release on tag push ─────────────────────────────────────────
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: livekit-webrtc-addon-*.zip
+          generate_release_notes: true
+          body: |
+            ## LiveKit WebRTC Addon for Godot 4
+
+            ### Installation
+            1. Download the zip below
+            2. Extract into your Godot project root
+            3. Enable both plugins in **Project → Project Settings → Plugins**:
+               - `LiveKit WebRTC`
+               - `WebRTC Native` (if shown)
+
+            ### Usage
+            ```gdscript
+            var lk = load("res://addons/livekit_webrtc/LiveKitRoom.gd").new()
+            add_child(lk)
+            lk.connected.connect(func(): print("Connected!"))
+            lk.connect_to_room("wss://your-server.livekit.cloud", "YOUR_TOKEN")
+            ```
+
+            ### Platforms supported
+            Android, Linux, Windows, macOS, iOS (via webrtc-native)
